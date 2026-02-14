@@ -1,205 +1,209 @@
-import 'dotenv/config';
 import { NextResponse } from 'next/server';
-import puppeteer from 'puppeteer';
-import { Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
+import { findProductUrlByQuery, scrapeProduct, type SupportedStore } from '@/lib/scraper';
+import { Prisma } from '@prisma/client';
 
-// Global Prisma instance (production için best practice)
-const globalForPrisma = global as unknown as { prisma: PrismaClient };
+function normalizeProductName(name: string): string {
+  return name
+    .toLocaleLowerCase('tr-TR')
+    .replace(/[()\-_/,+]/g, ' ')
+    .replace(/\b(trendyol|hepsiburada|amazon|n11|pazarama|satici|resmi|magaza)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\|.*$/, '')
+    .trim();
+}
 
-const connectionString = process.env.DATABASE_URL;
-const pool = new Pool({
-  connectionString,
-  max: 1,  // Minimal pool size for development
-  min: 0,
-  idleTimeoutMillis: 10000,
-  connectionTimeoutMillis: 5000,
-});
-const adapter = new PrismaPg(pool);
+function buildTokenSet(input: string): Set<string> {
+  const stopWords = new Set(['ve', 'ile', 'icin', 'the', 'for', 'bir', 'adet', 'gb', 'tb']);
+  return new Set(
+    normalizeProductName(input)
+      .split(' ')
+      .filter((token) => token.length > 2 && !stopWords.has(token)),
+  );
+}
 
-const prisma =
-  globalForPrisma.prisma ||
-  new PrismaClient({ adapter });
-if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = prisma;
+function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let intersection = 0;
+  for (const token of a) {
+    if (b.has(token)) intersection++;
+  }
+  const union = a.size + b.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
+async function findBestMatchingProduct(scrapedTitle: string) {
+  const targetTokens = buildTokenSet(scrapedTitle);
+  const candidates = await prisma.product.findMany({
+    select: { id: true, name: true },
+    take: 300,
+    orderBy: { updatedAt: 'desc' },
+  });
+
+  let bestMatch: { id: string; score: number } | null = null;
+
+  for (const candidate of candidates) {
+    const candidateTokens = buildTokenSet(candidate.name);
+    const score = jaccardSimilarity(targetTokens, candidateTokens);
+    if (!bestMatch || score > bestMatch.score) {
+      bestMatch = { id: candidate.id, score };
+    }
+  }
+
+  if (bestMatch && bestMatch.score >= 0.55) {
+    return prisma.product.findUnique({ where: { id: bestMatch.id } });
+  }
+
+  return null;
+}
+
+function normalizeUrl(rawUrl: string): string {
+  const parsed = new URL(rawUrl);
+  parsed.hash = '';
+  const urlWithoutQueryNoise = new URL(parsed.toString());
+  urlWithoutQueryNoise.searchParams.delete('utm_source');
+  urlWithoutQueryNoise.searchParams.delete('utm_medium');
+  urlWithoutQueryNoise.searchParams.delete('utm_campaign');
+  return urlWithoutQueryNoise.toString().replace(/\/$/, '');
+}
+
+function isSupportedStore(value: string): value is SupportedStore {
+  return ['trendyol', 'hepsiburada', 'amazon', 'pazarama'].includes(value);
+}
 
 export async function POST(request: Request) {
-  let browser;
   try {
-    const { url } = await request.json();
+    const body = await request.json();
+    const autoMatchStores = body?.autoMatchStores !== false;
 
-    // 1. Tarayıcıyı Başlat (Gizli Modda)
-    browser = await puppeteer.launch({ 
-      headless: true,
-      args: [
-        '--no-sandbox', 
-        '--disable-setuid-sandbox',
-        '--window-size=1920,1080'
-      ] 
-    });
-    
-    const page = await browser.newPage();
-    
-    // Gerçek bir kullanıcı tarayıcısı gibi tanıtıyoruz
-    await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
-    
-    // Gerçek bir kullanıcı gibi davranması için detaylı ayarlar
-    await page.setViewport({ width: 1920, height: 1080 });
-    await page.goto(url, { waitUntil: 'networkidle2', timeout: 60000 });
-    // Sayfanın kendine gelmesi için 2 saniye zorunlu bekleme
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    
-    // Sayfanın tamamen yüklenmesini bekle - tüm h1 ve fiyat elementleri görünene kadar
-    await page.waitForSelector('h1', { timeout: 10000 }).catch(() => {});
-    await page.waitForFunction(
-      () => document.querySelector('[class*="price"]') !== null,
-      { timeout: 10000 }
-    ).catch(() => {});
+    const rawUrl = String(body?.url || '').trim();
+    const searchQuery = String(body?.query || '').trim();
+    const rawStore = String(body?.store || '').trim().toLocaleLowerCase('tr-TR');
 
-    // 2. Veriyi Kazı (Seçiciler 2026 güncel yapılarına göre)
-    const productData = await page.evaluate(() => {
-      const host = window.location.hostname || '';
-      const isHepsi = host.includes('hepsiburada');
-      const isTrendyol = host.includes('trendyol');
+    let resolvedUrl = rawUrl;
+    let searchMode = false;
 
-      // 1) JSON-LD deneme (hem Hepsiburada hem Trendyol için genelde mevcut)
-      const scripts = Array.from(document.querySelectorAll('script[type="application/ld+json"]'));
-      for (const script of scripts) {
-        try {
-          const json = JSON.parse(script.textContent || '{}');
-          if (json && (json['@type'] === 'Product' || (Array.isArray(json['@type']) && json['@type'].includes('Product')))) {
-            let price = 0;
-            if (json.offers?.price) {
-              price = parseFloat(String(json.offers.price));
-            } else if (Array.isArray(json.offers) && json.offers[0]?.price) {
-              price = parseFloat(String(json.offers[0].price));
-            } else if (json.offers && typeof json.offers === 'object' && json.offers.priceSpecification?.price) {
-              price = parseFloat(String(json.offers.priceSpecification.price));
-            }
-
-            const name = json.name || json['@id'] || document.querySelector('h1')?.textContent?.trim() || 'Ürün';
-            const store = isHepsi ? 'Hepsiburada' : isTrendyol ? 'Trendyol' : (json.brand?.name || 'Unknown');
-
-            if (price > 0 || name) {
-              return { title: name, price: price || 0, store };
-            }
-          }
-        } catch (e) {
-          // ignore JSON parse errors
-        }
+    if (!resolvedUrl) {
+      if (!searchQuery || !rawStore) {
+        return NextResponse.json(
+          { error: 'URL veya (urun arama + magaza) zorunlu' },
+          { status: 400 },
+        );
       }
 
-      // 2) Hepsiburada özel seçiciler
-      if (isHepsi) {
-        const title = document.querySelector('h1, [class*="title"]')?.textContent?.trim();
-
-        // Denenecek seçiciler (Hepsiburada UI'larına göre)
-        const hbSelectors = [
-          '[data-testid="product-price"]',
-          '[data-testid="Price"]',
-          '.product-price',
-          '.price',
-          '.fiyat',
-          '[itemprop="price"]',
-          'meta[itemprop="price"]'
-        ];
-
-        let priceText = '';
-        for (const s of hbSelectors) {
-          const el = document.querySelector(s);
-          if (!el) continue;
-          if (el.getAttribute && el.getAttribute('content')) {
-            priceText = el.getAttribute('content') || '';
-          } else {
-            priceText = el.textContent?.trim() || '';
-          }
-          if (priceText && /\d/.test(priceText)) break;
-        }
-
-        // Ayrıca data-price gibi attribute'lara bakalım
-        if (!priceText) {
-          const anyEl = document.querySelector('[data-price], [data-product-price]');
-          if (anyEl) priceText = anyEl.getAttribute('data-price') || anyEl.getAttribute('data-product-price') || anyEl.textContent?.trim() || '';
-        }
-
-        // Temizleme (Türk biçimi)
-        let cleanPrice = 0;
-        if (priceText) {
-          const cleaned = priceText.replace(/[^\d,.-]/g, '').replace(/\./g, '').replace(',', '.');
-          cleanPrice = parseFloat(cleaned) || 0;
-        }
-
-        if (title || cleanPrice) return { title: title || 'Ürün', price: cleanPrice, store: 'Hepsiburada' };
+      if (!isSupportedStore(rawStore)) {
+        return NextResponse.json({ error: 'Desteklenmeyen magaza secimi' }, { status: 400 });
       }
 
-      // 3) Trendyol veya genel fallback
-      const title = document.querySelector('h1, [class*="title"]')?.textContent?.trim();
-      const priceElements = [
-        '.prc-dsc',        // Trendyol discounted
-        '.prc-slg',        // Trendyol sale
-        '[class*="prc"]',
-        '[class*="price"]',
-        '.product-price',
-        '.price'
-      ];
-
-      let priceText = '';
-      for (const selector of priceElements) {
-        const el = document.querySelector(selector);
-        if (el) {
-          const text = el.getAttribute && el.getAttribute('content') ? el.getAttribute('content') : el.textContent?.trim() || '';
-          if (text && /\d/.test(text)) {
-            priceText = text;
-            break;
-          }
-        }
+      const foundUrl = await findProductUrlByQuery(searchQuery, rawStore);
+      if (!foundUrl) {
+        return NextResponse.json(
+          { error: 'Bu magazada arama sonucu bulunamadi' },
+          { status: 404 },
+        );
       }
 
-      let cleanPrice = 0;
-      if (priceText) {
-        const cleaned = priceText.replace(/[^\d,.-]/g, '').replace(/\./g, '').replace(',', '.');
-        cleanPrice = parseFloat(cleaned) || 0;
-      }
+      resolvedUrl = foundUrl;
+      searchMode = true;
+    }
 
-      if (title) {
-        return { title, price: cleanPrice, store: isTrendyol ? 'Trendyol' : 'Unknown' };
-      }
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(resolvedUrl);
+    } catch {
+      return NextResponse.json({ error: 'Gecersiz URL' }, { status: 400 });
+    }
 
-      return { title: 'Bulunamadı', price: 0, store: isHepsi ? 'Hepsiburada' : isTrendyol ? 'Trendyol' : 'Unknown' };
-    });
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+      return NextResponse.json({ error: 'Sadece http/https destekleniyor' }, { status: 400 });
+    }
 
-    console.log(productData);
+    const normalizedUrl = normalizeUrl(resolvedUrl);
+    const scraped = await scrapeProduct(normalizedUrl);
+    if (!scraped) {
+      return NextResponse.json({ error: 'Urun verisi cekilemedi' }, { status: 422 });
+    }
 
-    // 3. Veritabanı İşlemi (Upsert: Varsa Güncelle, Yoksa Ekle)
-    const savedProduct = await prisma.product.upsert({
-      where: { url: url },
+    const productName = normalizeProductName(scraped.title);
+    if (!productName) {
+      return NextResponse.json({ error: 'Urun adi bulunamadi' }, { status: 422 });
+    }
+
+    const existingProduct = autoMatchStores ? await findBestMatchingProduct(scraped.title) : null;
+
+    const product =
+      existingProduct ||
+      (await prisma.product.upsert({
+        where: { name: productName },
+        update: {
+          image: scraped.image || undefined,
+          category: scraped.category || undefined,
+        },
+        create: {
+          name: productName,
+          image: scraped.image,
+          category: scraped.category || 'Genel',
+        },
+      }));
+
+    const existingOffer = await prisma.offer.findUnique({ where: { url: normalizedUrl } });
+
+    const offer = await prisma.offer.upsert({
+      where: { url: normalizedUrl },
       update: {
-        currentPrice: productData.price,
-        name: productData.title,
-        store: productData.store,
+        store: scraped.store,
+        oldPrice:
+          existingOffer && existingOffer.currentPrice !== scraped.price
+            ? existingOffer.currentPrice
+            : existingOffer?.oldPrice,
+        currentPrice: scraped.price,
+        inStock: scraped.inStock,
+        productId: product.id,
       },
       create: {
-        url: url,
-        name: productData.title,
-        currentPrice: productData.price,
-        store: productData.store,
+        url: normalizedUrl,
+        store: scraped.store,
+        currentPrice: scraped.price,
+        inStock: scraped.inStock,
+        productId: product.id,
       },
     });
 
-    // Fiyat geçmişine de ekleyelim (Grafik çizdirmek için)
-    await prisma.priceHistory.create({
-      data: {
-        price: productData.price,
-        productId: savedProduct.id,
-      },
+    if (!existingOffer || existingOffer.currentPrice !== scraped.price) {
+      await prisma.priceHistory.create({
+        data: {
+          price: scraped.price,
+          offerId: offer.id,
+        },
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      productId: product.id,
+      offerId: offer.id,
+      inStock: scraped.inStock,
+      currentPrice: scraped.price,
+      autoMatchStores,
+      normalizedUrl,
+      searchMode,
     });
-
-    return NextResponse.json({ success: true, product: savedProduct, message: "Ürün takibe alındı!" });
-
-  } catch (error: any) {
-    console.error("Scrape Hatası:", error.message);
-    return NextResponse.json({ error: "Veri çekilirken hata oluştu: " + error.message }, { status: 500 });
-  } finally {
-    if (browser) await browser.close();
+  } catch (error: unknown) {
+    console.error('Scrape API error:', error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === 'P2021' || error.code === 'P2022') {
+        return NextResponse.json(
+          { error: 'Veritabani yapisi guncel degil. Migration calistirin.' },
+          { status: 500 },
+        );
+      }
+      if (error.code === 'P2002') {
+        return NextResponse.json(
+          { error: 'Bu urun zaten kayitli veya benzersiz alan cakismasi var.' },
+          { status: 409 },
+        );
+      }
+    }
+    return NextResponse.json({ error: 'Beklenmeyen hata' }, { status: 500 });
   }
 }

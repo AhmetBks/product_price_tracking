@@ -1,56 +1,245 @@
-import puppeteer from 'puppeteer-extra';
-import StealthPlugin from 'puppeteer-extra-plugin-stealth';
-
-puppeteer.use(StealthPlugin());
+import * as cheerio from 'cheerio';
 
 export interface ProductData {
   title: string;
   price: number;
   store: string;
+  inStock: boolean;
+  image?: string;
+  category?: string;
+}
+
+export type SupportedStore = 'trendyol' | 'hepsiburada' | 'amazon' | 'pazarama';
+export type SearchCandidate = {
+  title: string;
+  url: string;
+};
+
+function parsePrice(value?: string | null): number | null {
+  if (!value) return null;
+  const normalized = value
+    .replace(/\s/g, '')
+    .replace(/TL|\u20BA|TRY/gi, '')
+    .replace(/\./g, '')
+    .replace(',', '.')
+    .replace(/[^\d.]/g, '');
+  const parsed = Number.parseFloat(normalized);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function getStoreFromUrl(productUrl: string): string {
+  const hostname = new URL(productUrl).hostname.replace(/^www\./, '').toLowerCase();
+  if (hostname.includes('trendyol')) return 'Trendyol';
+  if (hostname.includes('hepsiburada')) return 'Hepsiburada';
+  if (hostname.includes('n11')) return 'n11';
+  if (hostname.includes('amazon')) return 'Amazon';
+  if (hostname.includes('pazarama')) return 'Pazarama';
+  return hostname.split('.')[0] || 'Bilinmiyor';
+}
+
+function getMeta($: cheerio.CheerioAPI, key: string): string | undefined {
+  return (
+    $(`meta[property="${key}"]`).attr('content') ||
+    $(`meta[name="${key}"]`).attr('content') ||
+    undefined
+  );
+}
+
+function parseJsonLd($: cheerio.CheerioAPI): Partial<ProductData> {
+  const scripts = $('script[type="application/ld+json"]')
+    .map((_, el) => $(el).text())
+    .get();
+
+  for (const raw of scripts) {
+    try {
+      const json = JSON.parse(raw);
+      const items = Array.isArray(json) ? json : [json];
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        const offer = Array.isArray(item.offers) ? item.offers[0] : item.offers;
+        const availability = String(offer?.availability || '').toLowerCase();
+        const price = parsePrice(String(offer?.price ?? ''));
+        const title = typeof item.name === 'string' ? item.name.trim() : undefined;
+        const image =
+          typeof item.image === 'string'
+            ? item.image
+            : Array.isArray(item.image)
+              ? item.image[0]
+              : undefined;
+        const category = typeof item.category === 'string' ? item.category : undefined;
+        const inStock = !availability || availability.includes('instock');
+        if (title || price) {
+          return {
+            title,
+            price: price ?? undefined,
+            image,
+            category,
+            inStock,
+          };
+        }
+      }
+    } catch {
+      // ignore malformed JSON-LD blocks
+    }
+  }
+
+  return {};
 }
 
 export async function scrapeProduct(url: string): Promise<ProductData | null> {
-  let browser;
   try {
-    browser = await puppeteer.launch({ 
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox'] 
-    });
-    
-    const page = await browser.newPage();
-    await page.setViewport({ width: 1280, height: 800 });
-    
-    // Timeout ve error handling
-    await Promise.race([
-      page.goto(url, { waitUntil: 'networkidle2', timeout: 60000 }),
-      new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('Navigation timeout')), 65000)
-      )
-    ]);
-
-    const productData = await page.evaluate(() => {
-      const isTrendyol = window.location.hostname.includes('trendyol');
-      
-      const titleSelector = isTrendyol ? '.pr-new-br span' : 'h1#product-name';
-      const priceSelector = isTrendyol ? '.prc-dsc' : '.price-value';
-
-      const title = document.querySelector(titleSelector)?.textContent?.trim() || "Ürün bulunamadı";
-      const priceRaw = document.querySelector(priceSelector)?.textContent || "0";
-      
-      const cleanPrice = parseFloat(priceRaw.replace(/[^\d,]/g, '').replace(',', '.'));
-
-      return { 
-        title, 
-        price: cleanPrice, 
-        store: isTrendyol ? 'Trendyol' : 'Hepsiburada' 
-      };
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+      },
+      cache: 'no-store',
     });
 
-    return productData;
+    if (!response.ok) return null;
+    const html = await response.text();
+    const $ = cheerio.load(html);
+
+    const store = getStoreFromUrl(url);
+    const jsonLd = parseJsonLd($);
+
+    const title =
+      jsonLd.title ||
+      getMeta($, 'og:title') ||
+      $('h1').first().text().trim() ||
+      'Urun';
+
+    const image =
+      jsonLd.image ||
+      getMeta($, 'og:image') ||
+      $('img').first().attr('src') ||
+      undefined;
+
+    const category =
+      jsonLd.category ||
+      getMeta($, 'product:category') ||
+      getMeta($, 'category') ||
+      undefined;
+
+    const candidatePrices = [
+      jsonLd.price,
+      parsePrice(getMeta($, 'product:price:amount')),
+      parsePrice(getMeta($, 'twitter:data1')),
+      parsePrice($('.prc-dsc').first().text()),
+      parsePrice($('.price-value').first().text()),
+      parsePrice($('[data-test-id="price-current-price"]').first().text()),
+      parsePrice($('.a-price .a-offscreen').first().text()),
+      parsePrice($('#corePrice_feature_div .a-offscreen').first().text()),
+      parsePrice($('[itemprop="price"]').attr('content')),
+      parsePrice($('.product-price').first().text()),
+      parsePrice($('[class*="price"]').first().text()),
+    ];
+
+    const price = candidatePrices.find((value) => typeof value === 'number' && value > 0) || null;
+    if (!price) return null;
+
+    const outOfStockText = $('body').text().toLowerCase();
+    const outOfStockKeywords = ['stokta yok', 'tukendi', 'out of stock', 'currently unavailable', 'mevcut degil'];
+    const outOfStockByText = outOfStockKeywords.some((keyword) => outOfStockText.includes(keyword));
+
+    return {
+      title,
+      price,
+      store,
+      image,
+      category,
+      inStock: jsonLd.inStock ?? !outOfStockByText,
+    };
   } catch (error) {
-    console.error(`Error scraping ${url}:`, error);
+    console.error(`Scrape failed: ${url}`, error);
     return null;
-  } finally {
-    if (browser) await browser.close();
+  }
+}
+
+function buildSearchUrl(query: string, store: SupportedStore): string {
+  const q = encodeURIComponent(query.trim());
+  switch (store) {
+    case 'trendyol':
+      return `https://www.trendyol.com/sr?q=${q}`;
+    case 'hepsiburada':
+      return `https://www.hepsiburada.com/ara?q=${q}`;
+    case 'amazon':
+      return `https://www.amazon.com.tr/s?k=${q}`;
+    case 'pazarama':
+      return `https://www.pazarama.com/arama?q=${q}`;
+  }
+}
+
+function toAbsoluteUrl(base: string, href?: string): string | null {
+  if (!href) return null;
+  try {
+    return new URL(href, base).toString();
+  } catch {
+    return null;
+  }
+}
+
+export async function findProductUrlByQuery(
+  query: string,
+  store: SupportedStore,
+): Promise<string | null> {
+  const candidates = await findProductCandidatesByQuery(query, store);
+  return candidates[0]?.url ?? null;
+}
+
+export async function findProductCandidatesByQuery(
+  query: string,
+  store: SupportedStore,
+): Promise<SearchCandidate[]> {
+  const searchUrl = buildSearchUrl(query, store);
+  try {
+    const response = await fetch(searchUrl, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+      },
+      cache: 'no-store',
+    });
+
+    if (!response.ok) return [];
+    const html = await response.text();
+    const $ = cheerio.load(html);
+
+    const selectorsByStore: Record<SupportedStore, string[]> = {
+      trendyol: ['a[href*="-p-"]'],
+      hepsiburada: ['a[data-test-id="product-card-link"]', 'a[href*="-p-"]'],
+      amazon: ['a.a-link-normal.s-no-outline[href*="/dp/"]', 'a[href*="/dp/"]'],
+      pazarama: ['a[href*="/urun/"]', 'a[href*="/product/"]'],
+    };
+
+    const results: SearchCandidate[] = [];
+    const seen = new Set<string>();
+
+    for (const selector of selectorsByStore[store]) {
+      $(selector).each((_, el) => {
+        if (results.length >= 5) return false;
+        const href = $(el).attr('href');
+        const absolute = toAbsoluteUrl(searchUrl, href);
+        if (!absolute || seen.has(absolute)) return;
+
+        const rawTitle =
+          $(el).attr('title') ||
+          $(el).attr('aria-label') ||
+          $(el).text() ||
+          $(el).find('img').attr('alt') ||
+          '';
+        const title = rawTitle.replace(/\s+/g, ' ').trim();
+        if (!title) return;
+
+        seen.add(absolute);
+        results.push({ title, url: absolute });
+      });
+      if (results.length >= 5) break;
+    }
+
+    return results;
+  } catch (error) {
+    console.error('Search url resolution failed:', { query, store, error });
+    return [];
   }
 }
