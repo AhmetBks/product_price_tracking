@@ -15,6 +15,16 @@ export type SearchCandidate = {
   url: string;
 };
 
+const DEFAULT_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+  Accept:
+    'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+  'Accept-Language': 'tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7',
+  'Cache-Control': 'no-cache',
+  Pragma: 'no-cache',
+};
+
 function parsePrice(value?: string | null): number | null {
   if (!value) return null;
   const normalized = value
@@ -25,6 +35,40 @@ function parsePrice(value?: string | null): number | null {
     .replace(/[^\d.]/g, '');
   const parsed = Number.parseFloat(normalized);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function parsePriceFromRegex(html: string, patterns: RegExp[]): number | null {
+  for (const pattern of patterns) {
+    const match = html.match(pattern);
+    if (!match?.[1]) continue;
+    const price = parsePrice(match[1]);
+    if (price) return price;
+  }
+  return null;
+}
+
+function extractAmazonPrice(html: string, $: cheerio.CheerioAPI): number | null {
+  const selectorPrice = parsePrice($('.a-price .a-offscreen').first().text());
+  if (selectorPrice) return selectorPrice;
+
+  return parsePriceFromRegex(html, [
+    /"priceToPay"\s*:\s*\{[^}]*"amount"\s*:\s*([0-9.]+)/i,
+    /"displayPrice"\s*:\s*"([^"]+)"/i,
+    /"priceAmount"\s*:\s*([0-9.]+)/i,
+  ]);
+}
+
+function extractHepsiburadaPrice(html: string, $: cheerio.CheerioAPI): number | null {
+  const selectorPrice =
+    parsePrice($('[data-test-id="price-current-price"]').first().text()) ||
+    parsePrice($('.price-value').first().text());
+  if (selectorPrice) return selectorPrice;
+
+  return parsePriceFromRegex(html, [
+    /"price"\s*:\s*\{\s*"value"\s*:\s*"?([0-9.,]+)"?/i,
+    /"finalPrice"\s*:\s*"?([0-9.,]+)"?/i,
+    /"productPrice"\s*:\s*"?([0-9.,]+)"?/i,
+  ]);
 }
 
 function getStoreFromUrl(productUrl: string): string {
@@ -89,15 +133,17 @@ function parseJsonLd($: cheerio.CheerioAPI): Partial<ProductData> {
 export async function scrapeProduct(url: string): Promise<ProductData | null> {
   try {
     const response = await fetch(url, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-      },
+      headers: DEFAULT_HEADERS,
       cache: 'no-store',
+      redirect: 'follow',
     });
 
     if (!response.ok) return null;
     const html = await response.text();
+    if (/captcha|robot check|security check/i.test(html)) {
+      return null;
+    }
+
     const $ = cheerio.load(html);
 
     const store = getStoreFromUrl(url);
@@ -121,7 +167,15 @@ export async function scrapeProduct(url: string): Promise<ProductData | null> {
       getMeta($, 'category') ||
       undefined;
 
+    const storeSpecificPrice =
+      store === 'Amazon'
+        ? extractAmazonPrice(html, $)
+        : store === 'Hepsiburada'
+          ? extractHepsiburadaPrice(html, $)
+          : null;
+
     const candidatePrices = [
+      storeSpecificPrice,
       jsonLd.price,
       parsePrice(getMeta($, 'product:price:amount')),
       parsePrice(getMeta($, 'twitter:data1')),
@@ -157,7 +211,7 @@ export async function scrapeProduct(url: string): Promise<ProductData | null> {
 }
 
 function buildSearchUrl(query: string, store: SupportedStore): string {
-  const q = encodeURIComponent(query.trim());
+    const q = encodeURIComponent(query.trim());
   switch (store) {
     case 'trendyol':
       return `https://www.trendyol.com/sr?q=${q}`;
@@ -194,11 +248,9 @@ export async function findProductCandidatesByQuery(
   const searchUrl = buildSearchUrl(query, store);
   try {
     const response = await fetch(searchUrl, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-      },
+      headers: DEFAULT_HEADERS,
       cache: 'no-store',
+      redirect: 'follow',
     });
 
     if (!response.ok) return [];

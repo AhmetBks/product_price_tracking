@@ -6,7 +6,15 @@ export const runtime = 'nodejs';
 
 export async function GET(req: Request) {
   const authHeader = req.headers.get('authorization');
-  if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  const cronSecret = process.env.CRON_SECRET;
+  const urlSecret = new URL(req.url).searchParams.get('secret');
+  const isVercelCron = req.headers.get('x-vercel-cron') === '1';
+  const isAuthorized =
+    isVercelCron ||
+    (!!cronSecret && authHeader === `Bearer ${cronSecret}`) ||
+    (!!cronSecret && urlSecret === cronSecret);
+
+  if (!isAuthorized) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
