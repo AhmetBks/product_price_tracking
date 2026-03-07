@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Fiyat Takip Merkezi',
+  title: 'Fiyat Takip Merk  ezi',
   description: 'Magaza bazli fiyat ve stok karsilastirma platformu',
 };
 

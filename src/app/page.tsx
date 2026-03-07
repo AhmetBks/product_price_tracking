@@ -97,8 +97,8 @@ export default async function HomePage({
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-5 md:flex-row md:items-center md:justify-between">
           <div>
-            <h1 className="text-2xl font-black tracking-tight text-slate-900">Fiyat Takip Merkezi</h1>
-            <p className="text-sm text-slate-500">Tek ekran urun yonetimi</p>
+            <h1 className="text-2xl font-black tracking-tight text-slate-900">Fiyat Takip </h1>
+            <p className="text-sm text-slate-500">ABK urun yonetimi</p>
           </div>
           <AddProductForm />
         </div>
@@ -145,7 +145,7 @@ export default async function HomePage({
 
         {products.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center text-slate-500">
-            {q ? 'Aramaya uygun urun bulunamadi.' : 'Takip edilen urun yok. Ustteki alana bir urun linki ekleyin.'}
+            {q ? 'Aramaya uyguekn urun bulunamadi.' : 'Takip edilen urun yok. Ustti alana bir urun linki ekleyin.'}
           </div>
         ) : (
           <div className="space-y-6">
