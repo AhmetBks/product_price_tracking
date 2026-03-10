@@ -261,7 +261,7 @@ export default async function HomePage({
                       })}
                     </div>
                   </div>
-                  <div className="px-5 pb-5">
+                  <div className="px-5 py-4 border-t border-slate-100">
                     <AdminProductEditor
                       product={{
                         id: product.id,

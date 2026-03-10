@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { ChevronDownIcon } from '@heroicons/react/24/outline';
 
 type OfferEditor = {
   id: string;
@@ -31,6 +32,7 @@ type AdminProductEditorProps = {
 
 export default function AdminProductEditor({ product }: AdminProductEditorProps) {
   const router = useRouter();
+  const [isOpen, setIsOpen] = useState(false);
   const [name, setName] = useState(product.name);
   const [category, setCategory] = useState(product.category || '');
   const [image, setImage] = useState(product.image || '');
@@ -102,80 +104,132 @@ export default function AdminProductEditor({ product }: AdminProductEditorProps)
   };
 
   return (
-    <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
-      <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-600">Manuel Duzenleme</p>
-
-      <div className="grid gap-2 md:grid-cols-3">
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          className="rounded border border-slate-300 px-2 py-1 text-sm"
-          placeholder="Urun adi"
-        />
-        <input
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
-          className="rounded border border-slate-300 px-2 py-1 text-sm"
-          placeholder="Kategori"
-        />
-        <input
-          value={image}
-          onChange={(e) => setImage(e.target.value)}
-          className="rounded border border-slate-300 px-2 py-1 text-sm"
-          placeholder="Gorsel URL"
-        />
-      </div>
-
-      <div className="mt-3 space-y-2">
-        {offers.map((offer) => (
-          <div key={offer.id} className="grid gap-2 rounded border border-slate-200 bg-white p-2 md:grid-cols-5">
-            <input
-              value={offer.store}
-              onChange={(e) => updateOffer(offer.id, 'store', e.target.value)}
-              className="rounded border border-slate-300 px-2 py-1 text-xs"
-              placeholder="Magaza"
-            />
-            <input
-              value={offer.currentPrice}
-              onChange={(e) => updateOffer(offer.id, 'currentPrice', e.target.value)}
-              className="rounded border border-slate-300 px-2 py-1 text-xs"
-              placeholder="Guncel fiyat"
-            />
-            <input
-              value={offer.oldPrice}
-              onChange={(e) => updateOffer(offer.id, 'oldPrice', e.target.value)}
-              className="rounded border border-slate-300 px-2 py-1 text-xs"
-              placeholder="Eski fiyat"
-            />
-            <input
-              value={offer.url}
-              onChange={(e) => updateOffer(offer.id, 'url', e.target.value)}
-              className="rounded border border-slate-300 px-2 py-1 text-xs"
-              placeholder="Urun URL"
-            />
-            <label className="flex items-center gap-2 text-xs text-slate-700">
-              <input
-                type="checkbox"
-                checked={offer.inStock}
-                onChange={(e) => updateOffer(offer.id, 'inStock', e.target.checked)}
-              />
-              Stokta
-            </label>
-          </div>
-        ))}
-      </div>
-
-      <div className="mt-3 flex items-center gap-3">
-        <button
-          type="button"
-          onClick={submit}
-          disabled={loading || hasInvalidPrice || !name.trim()}
-          className="rounded bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white disabled:bg-slate-400"
+    <div className="w-full">
+      <button
+        type="button"
+        onClick={() => setIsOpen(!isOpen)}
+        className="flex w-full items-center justify-between rounded-lg bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-900 transition hover:bg-slate-100 active:bg-slate-200 border border-slate-200"
+      >
+        <span>✏️ Ürünü Düzenle</span>
+        <span
+          className={`text-slate-500 transition-transform ${isOpen ? 'rotate-180' : ''}`}
         >
-          {loading ? 'Kaydediliyor...' : 'Degisiklikleri Kaydet'}
-        </button>
-        {message ? <span className={`text-xs ${isError ? 'text-red-600' : 'text-emerald-700'}`}>{message}</span> : null}
-      </div>
+          ▼
+        </span>
+      </button>
+
+      {isOpen && (
+        <div className="mt-2 rounded-lg border border-slate-200 bg-white p-4">
+          <div className="space-y-3">
+            <div>
+              <label className="text-xs font-semibold text-slate-700">Ürün Adı</label>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+                placeholder="Ürün adını girin"
+              />
+            </div>
+
+            <div className="grid gap-3 md:grid-cols-2">
+              <div>
+                <label className="text-xs font-semibold text-slate-700">Kategori</label>
+                <input
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+                  placeholder="Kategori (örn: Telefonlar)"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700">Görsel URL</label>
+                <input
+                  value={image}
+                  onChange={(e) => setImage(e.target.value)}
+                  className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+                  placeholder="https://..."
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-2 block text-xs font-semibold text-slate-700">Mağaza Teklifleri</label>
+              <div className="space-y-2 max-h-64 overflow-y-auto">
+                {offers.map((offer) => (
+                  <div key={offer.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                    <div className="grid gap-2 md:grid-cols-3">
+                      <div>
+                        <label className="text-xs text-slate-600">Mağaza</label>
+                        <input
+                          value={offer.store}
+                          onChange={(e) => updateOffer(offer.id, 'store', e.target.value)}
+                          className="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                          placeholder="Amazon, Trendyol..."
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-slate-600">Güncel Fiyat</label>
+                        <input
+                          value={offer.currentPrice}
+                          onChange={(e) => updateOffer(offer.id, 'currentPrice', e.target.value)}
+                          className="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                          placeholder="0.00"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-slate-600">Eski Fiyat</label>
+                        <input
+                          value={offer.oldPrice}
+                          onChange={(e) => updateOffer(offer.id, 'oldPrice', e.target.value)}
+                          className="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                          placeholder="0.00 (isteğe bağlı)"
+                        />
+                      </div>
+                    </div>
+                    
+                    <div>
+                      <label className="text-xs text-slate-600">URL</label>
+                      <input
+                        value={offer.url}
+                        onChange={(e) => updateOffer(offer.id, 'url', e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                        placeholder="https://..."
+                      />
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={offer.inStock}
+                        onChange={(e) => updateOffer(offer.id, 'inStock', e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-300"
+                      />
+                      <span>Stokta mevcut</span>
+                    </label>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={submit}
+                disabled={loading || hasInvalidPrice || !name.trim()}
+                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-400 transition"
+              >
+                {loading ? 'Kaydediliyor...' : '✓ Değişiklikleri Kaydet'}
+              </button>
+              {message && (
+                <span className={`text-xs font-medium ${isError ? 'text-red-600' : 'text-emerald-600'}`}>
+                  {message}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
