@@ -29,7 +29,7 @@ export default function AddProductForm() {
     try {
       if (mode === 'search' && !selectedUrl) {
         setIsError(true);
-        setMessage('Once arama yapip bir urun secmelisin.');
+        setMessage('Önce arama yapıp bir ürün seçmelisin.');
         setLoading(false);
         return;
       }
@@ -49,7 +49,7 @@ export default function AddProductForm() {
 
       if (!res.ok) {
         setIsError(true);
-        setMessage(data?.error || 'Urun eklenemedi');
+        setMessage(data?.error || 'Ürün eklenemedi');
         return;
       }
 
@@ -58,12 +58,12 @@ export default function AddProductForm() {
       setCandidates([]);
       setSelectedUrl('');
       setIsError(false);
-      setMessage('Urun basariyla takibe alindi.');
+      setMessage('Ürün başarıyla takibe alındı.');
       router.refresh();
     } catch (error) {
       console.error(error);
       setIsError(true);
-      setMessage('Beklenmeyen bir hata olustu.');
+      setMessage('Beklenmeyen bir hata oluştu.');
     } finally {
       setLoading(false);
     }
@@ -92,7 +92,7 @@ export default function AddProductForm() {
         setCandidates([]);
         setSelectedUrl('');
         setIsError(true);
-        setMessage(data?.error || 'Arama sonucu bulunamadi');
+        setMessage(data?.error || 'Arama sonucu bulunamadı');
         return;
       }
 
@@ -100,13 +100,13 @@ export default function AddProductForm() {
       setCandidates(result);
       setSelectedUrl(result[0]?.url || '');
       setIsError(false);
-      setMessage(`${result.length} sonuc bulundu, birini secip ekleyebilirsin.`);
+      setMessage(`${result.length} sonuç bulundu.`);
     } catch (error) {
       console.error(error);
       setCandidates([]);
       setSelectedUrl('');
       setIsError(true);
-      setMessage('Arama sirasinda baglanti hatasi olustu.');
+      setMessage('Arama sırasında bağlantı hatası oluştu.');
     } finally {
       setSearchLoading(false);
     }
@@ -114,35 +114,33 @@ export default function AddProductForm() {
 
   return (
     <div className="w-full md:w-auto">
-      <div className="mb-2 flex items-center gap-2 text-xs">
-        <button
-          type="button"
-          onClick={() => setMode('url')}
-          className={`rounded px-2 py-1 font-semibold ${
-            mode === 'url' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
-          }`}
-        >
-          Link ile Ekle
-        </button>
-        <button
-          type="button"
-          onClick={() => setMode('search')}
-          className={`rounded px-2 py-1 font-semibold ${
-            mode === 'search' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
-          }`}
-        >
-          Urun Ara
-        </button>
+      {/* Mode Tabs */}
+      <div className="mb-2 flex items-center gap-1 rounded-lg border border-(--color-border) bg-slate-100 p-0.5 w-fit">
+        {(['url', 'search'] as Mode[]).map((m) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => setMode(m)}
+            className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
+              mode === m
+                ? 'bg-white text-(--color-text) shadow-sm'
+                : 'text-(--color-text-muted) hover:text-(--color-text)'
+            }`}
+          >
+            {m === 'url' ? 'Link ile Ekle' : 'Ürün Ara'}
+          </button>
+        ))}
       </div>
 
-      <form onSubmit={handleSubmit} className="flex w-full flex-col gap-2 sm:flex-row">
+      {/* Form */}
+      <form onSubmit={handleSubmit} className="flex w-full flex-wrap items-center gap-2">
         {mode === 'url' ? (
           <input
             type="url"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder="Urun linkini yapistir..."
-            className="w-full rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-900 outline-none ring-emerald-500 transition focus:ring-2 sm:w-[420px]"
+            placeholder="Ürün linkini yapıştır..."
+            className="w-full rounded-lg border border-(--color-border) bg-white px-4 py-2 text-sm text-(--color-text) outline-none transition focus:border-(--color-primary) focus:ring-2 focus:ring-(--color-primary)/20 sm:w-[380px]"
             required
           />
         ) : (
@@ -150,7 +148,7 @@ export default function AddProductForm() {
             <select
               value={store}
               onChange={(e) => setStore(e.target.value as SearchStore)}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              className="rounded-lg border border-(--color-border) bg-white px-3 py-2 text-sm text-(--color-text) outline-none transition focus:border-(--color-primary) focus:ring-2 focus:ring-(--color-primary)/20"
             >
               <option value="hepsiburada">Hepsiburada</option>
               <option value="amazon">Amazon</option>
@@ -161,17 +159,16 @@ export default function AddProductForm() {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Orn: iPhone 15 128 GB"
-              className="w-full rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-900 outline-none ring-emerald-500 transition focus:ring-2 sm:w-[320px]"
-              required
+              placeholder="Ör: iPhone 15 128 GB"
+              className="w-full rounded-lg border border-(--color-border) bg-white px-4 py-2 text-sm text-(--color-text) outline-none transition focus:border-(--color-primary) focus:ring-2 focus:ring-(--color-primary)/20 sm:w-[280px]"
             />
             <button
               type="button"
               onClick={handleSearch}
               disabled={searchLoading}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-slate-100"
+              className="rounded-lg border border-(--color-border) bg-white px-4 py-2 text-sm font-semibold text-(--color-text) transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {searchLoading ? 'Araniyor...' : 'Sonuclari Getir'}
+              {searchLoading ? 'Aranıyor...' : 'Sonuçları Getir'}
             </button>
           </>
         )}
@@ -179,51 +176,58 @@ export default function AddProductForm() {
         <button
           type="submit"
           disabled={loading}
-          className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-400"
+          className="rounded-lg bg-(--color-accent) px-5 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {loading ? 'Ekleniyor...' : mode === 'url' ? 'Takibe Ekle' : 'Ara ve Ekle'}
         </button>
       </form>
 
-      {mode === 'search' && candidates.length > 0 ? (
-        <div className="mt-3 rounded-lg border border-slate-200 bg-white p-2">
-          <p className="mb-2 text-xs font-semibold text-slate-600">Arama Sonuclari</p>
-          <div className="space-y-1">
+      {/* Search Candidates */}
+      {mode === 'search' && candidates.length > 0 && (
+        <div className="mt-2 max-h-52 overflow-y-auto rounded-xl border border-(--color-border) bg-white p-2 shadow-sm">
+          <p className="mb-1.5 px-1 text-[11px] font-bold uppercase tracking-widest text-(--color-text-muted)">
+            Arama Sonuçları
+          </p>
+          <div className="space-y-0.5">
             {candidates.map((candidate) => (
               <label
                 key={candidate.url}
-                className="flex cursor-pointer items-start gap-2 rounded px-2 py-1 hover:bg-slate-50"
+                className="flex cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-slate-50"
               >
                 <input
                   type="radio"
                   name="candidate"
                   checked={selectedUrl === candidate.url}
                   onChange={() => setSelectedUrl(candidate.url)}
-                  className="mt-1"
+                  className="mt-0.5 accent-(--color-primary)"
                 />
                 <span className="min-w-0">
-                  <span className="block truncate text-xs font-medium text-slate-800">{candidate.title}</span>
-                  <span className="block truncate text-[11px] text-slate-500">{candidate.url}</span>
+                  <span className="block truncate text-xs font-medium text-(--color-text)">{candidate.title}</span>
+                  <span className="block truncate text-[11px] text-(--color-text-muted)">{candidate.url}</span>
                 </span>
               </label>
             ))}
           </div>
         </div>
-      ) : null}
+      )}
 
-      <label className="mt-2 flex items-center gap-2 text-xs text-slate-600">
+      {/* Auto-match checkbox */}
+      <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-(--color-text-muted)">
         <input
           type="checkbox"
           checked={autoMatchStores}
           onChange={(e) => setAutoMatchStores(e.target.checked)}
-          className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+          className="h-3.5 w-3.5 rounded border-(--color-border) accent-(--color-primary)"
         />
-        Magaza eslestirme acik (benzer urunleri tek baslikta toplar)
+        Mağaza eşleştirme açık (benzer ürünleri tek başlıkta toplar)
       </label>
 
-      {message ? (
-        <p className={`mt-2 text-xs ${isError ? 'text-red-600' : 'text-emerald-700'}`}>{message}</p>
-      ) : null}
+      {/* Status Message */}
+      {message && (
+        <p className={`mt-1.5 text-xs font-medium ${isError ? 'text-(--color-danger)' : 'text-(--color-accent)'}`}>
+          {message}
+        </p>
+      )}
     </div>
   );
 }

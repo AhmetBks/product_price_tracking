@@ -9,6 +9,8 @@ export interface ProductData {
   inStock: boolean;
   image?: string;
   category?: string;
+  color?: string;
+  storage?: string;
 }
 
 export type SupportedStore = 'trendyol' | 'hepsiburada' | 'amazon' | 'pazarama';
@@ -40,6 +42,135 @@ async function getBrowser(): Promise<Browser> {
   });
 
   return cachedBrowser;
+}
+
+async function fetchPageHtml(url: string): Promise<string | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+
+  try {
+    const response = await fetch(url, {
+      headers: DEFAULT_HEADERS,
+      cache: 'no-store',
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    return await response.text();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchPageHtmlWithBrowser(url: string): Promise<string | null> {
+  const browser = await getBrowser();
+  const page = await browser.newPage();
+
+  try {
+    await page.setUserAgent(DEFAULT_HEADERS['User-Agent']);
+    await page.setExtraHTTPHeaders({
+      'Accept-Language': DEFAULT_HEADERS['Accept-Language'],
+      'Cache-Control': DEFAULT_HEADERS['Cache-Control'],
+      Pragma: DEFAULT_HEADERS.Pragma,
+    });
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 10000 });
+    await page.waitForSelector('body', { timeout: 3000 });
+    return await page.content();
+  } catch {
+    return null;
+  } finally {
+    await page.close();
+  }
+}
+
+async function extractProductFromBrowser(
+  url: string,
+): Promise<Pick<ProductData, 'title' | 'price' | 'image'> | null> {
+  const browser = await getBrowser();
+  const page = await browser.newPage();
+
+  try {
+    await page.setUserAgent(DEFAULT_HEADERS['User-Agent']);
+    await page.setExtraHTTPHeaders({
+      'Accept-Language': DEFAULT_HEADERS['Accept-Language'],
+      'Cache-Control': DEFAULT_HEADERS['Cache-Control'],
+      Pragma: DEFAULT_HEADERS.Pragma,
+    });
+    await page.goto(url, { waitUntil: 'networkidle2', timeout: 15000 });
+    await page.waitForSelector('body', { timeout: 5000 });
+    await page.waitForFunction(
+      () => {
+        const selectors = [
+          '[data-test-id="price-current-price"]',
+          '[data-test-id="price"]',
+          '.price-value',
+          '.a-price .a-offscreen',
+          '[itemprop="price"]',
+          '.product-price',
+        ];
+
+        return selectors.some((selector) => {
+          const element = document.querySelector(selector);
+          return Boolean(element?.textContent?.trim());
+        });
+      },
+      { timeout: 5000 },
+    ).catch(() => null);
+
+    const extracted = await page.evaluate(() => {
+      const textOf = (selector: string) =>
+        document.querySelector(selector)?.textContent?.trim() ?? '';
+      const attrOf = (selector: string, attr: string) =>
+        document.querySelector(selector)?.getAttribute(attr)?.trim() ?? '';
+
+      const priceCandidates = [
+        textOf('[data-test-id="price-current-price"]'),
+        textOf('[data-test-id="price"]'),
+        textOf('.price-value'),
+        textOf('.a-price .a-offscreen'),
+        attrOf('[itemprop="price"]', 'content'),
+        textOf('.product-price'),
+      ];
+
+      const title =
+        attrOf('meta[property="og:title"]', 'content') ||
+        textOf('h1') ||
+        document.title ||
+        '';
+
+      const image =
+        attrOf('meta[property="og:image"]', 'content') ||
+        attrOf('img', 'src') ||
+        '';
+
+      return {
+        title,
+        image,
+        priceText: priceCandidates.find((value) => value.length > 0) ?? '',
+      };
+    });
+
+    const price = parsePrice(extracted.priceText);
+    if (!price) {
+      return null;
+    }
+
+    return {
+      title: extracted.title || 'Urun',
+      price,
+      image: extracted.image || undefined,
+    };
+  } catch {
+    return null;
+  } finally {
+    await page.close();
+  }
 }
 
 function parsePrice(value?: string | null): number | null {
@@ -76,53 +207,35 @@ function extractAmazonPrice(html: string, $: cheerio.CheerioAPI): number | null 
 }
 
 function extractHepsiburadaPrice(html: string, $: cheerio.CheerioAPI): number | null {
+  // Yeni ve eski Hepsiburada fiyat selector'ları
   const selectorPrice =
     parsePrice($('[data-test-id="price-current-price"]').first().text()) ||
-    parsePrice($('.price-value').first().text());
+    parsePrice($('.price-value').first().text()) ||
+    parsePrice($('div[data-bind*="currentPrice"]').first().text()) ||
+    parsePrice($('span[itemprop="price"]').first().text()) ||
+    parsePrice($('span.price').first().text()) ||
+    parsePrice($('span[data-bind*="currentPrice"]').first().text());
   if (selectorPrice) return selectorPrice;
 
+  // JSON veya inline script içinden fallback
   return parsePriceFromRegex(html, [
     /"price"\s*:\s*\{\s*"value"\s*:\s*"?([0-9.,]+)"?/i,
     /"finalPrice"\s*:\s*"?([0-9.,]+)"?/i,
     /"productPrice"\s*:\s*"?([0-9.,]+)"?/i,
-  ]);
-}
-
-function extractTrendyolPrice(html: string, $: cheerio.CheerioAPI): number | null {
-  const selectorPrice =
-    parsePrice($('.prc-dsc').first().text()) ||
-    parsePrice($('[class*="price"]').first().text());
-  if (selectorPrice) return selectorPrice;
-
-  return parsePriceFromRegex(html, [
-    /"price"\s*:\s*([0-9.,]+)/i,
-    /"salePrice"\s*:\s*([0-9.]+)/i,
-    /"originalPrice"\s*:\s*([0-9.]+)/i,
+    /"currentPrice"\s*:\s*"?([0-9.,]+)"?/i,
     /"discountedPrice"\s*:\s*"?([0-9.,]+)"?/i,
-  ]);
-}
-
-function extractPazaramaPrice(html: string, $: cheerio.CheerioAPI): number | null {
-  const selectorPrice =
-    parsePrice($('.price-value').first().text()) ||
-    parsePrice($('[class*="price"]').first().text());
-  if (selectorPrice) return selectorPrice;
-
-  return parsePriceFromRegex(html, [
-    /"price"\s*:\s*"?([0-9.,]+)"?/i,
-    /"finalPrice"\s*:\s*"?([0-9.,]+)"?/i,
-    /"productPrice"\s*:\s*"?([0-9.,]+)"?/i,
+    /"originalPrice"\s*:\s*"?([0-9.,]+)"?/i,
   ]);
 }
 
 function getStoreFromUrl(productUrl: string): string {
   const hostname = new URL(productUrl).hostname.replace(/^www\./, '').toLowerCase();
-  if (hostname.includes('trendyol')) return 'Trendyol';
-  if (hostname.includes('hepsiburada')) return 'Hepsiburada';
+  if (hostname.includes('trendyol')) return 'trendyol';
+  if (hostname.includes('hepsiburada')) return 'hepsiburada';
   if (hostname.includes('n11')) return 'n11';
-  if (hostname.includes('amazon')) return 'Amazon';
-  if (hostname.includes('pazarama')) return 'Pazarama';
-  return hostname.split('.')[0] || 'Bilinmiyor';
+  if (hostname.includes('amazon')) return 'amazon';
+  if (hostname.includes('pazarama')) return 'pazarama';
+  return hostname.split('.')[0] || 'bilinmiyor';
 }
 
 function getMeta($: cheerio.CheerioAPI, key: string): string | undefined {
@@ -176,28 +289,53 @@ function parseJsonLd($: cheerio.CheerioAPI): Partial<ProductData> {
 
 export async function scrapeProduct(url: string): Promise<ProductData | null> {
   try {
-    const response = await fetch(url, {
-      headers: DEFAULT_HEADERS,
-      cache: 'no-store',
-      redirect: 'follow',
-    });
+    let html = await fetchPageHtml(url);
+    if (!html || /captcha|robot check|security check/i.test(html)) {
+      html = await fetchPageHtmlWithBrowser(url);
+    }
 
-    if (!response.ok) return null;
-    const html = await response.text();
+    if (!html) return null;
     if (/captcha|robot check|security check/i.test(html)) {
       return null;
     }
 
     const $ = cheerio.load(html);
-
     const store = getStoreFromUrl(url);
     const jsonLd = parseJsonLd($);
 
-    const title =
+    // Başlık ve meta'dan renk ve depolama (GB) ayrıştırma
+    const rawTitle =
       jsonLd.title ||
       getMeta($, 'og:title') ||
       $('h1').first().text().trim() ||
       'Urun';
+
+    // Renk ve depolama bilgisini başlıktan/metadan ayır
+    let color: string | undefined = undefined;
+    let storage: string | undefined = undefined;
+    const colorKeywords = [
+      'siyah', 'beyaz', 'mavi', 'kırmızı', 'yeşil', 'mor', 'gri', 'altın', 'gold', 'pembe', 'lacivert', 'turuncu', 'bej', 'kahverengi', 'füme', 'gümüş', 'silver', 'titanyum', 'grafit', 'mor', 'yeşil', 'krem', 'mint', 'antrasit', 'platin', 'koyu', 'açık', 'rose', 'blue', 'black', 'white', 'red', 'gray', 'grey', 'green', 'purple', 'pink', 'navy', 'orange', 'beige', 'brown', 'smoke', 'silver', 'titanium', 'graphite', 'cream', 'mint', 'anthracite', 'platinum', 'rose gold', 'midnight', 'starlight', 'coral', 'yellow', 'amber', 'olive', 'bronze', 'stone', 'sand', 'aqua', 'aqua blue', 'deep', 'light', 'dark', 'arctic', 'sunset', 'sky', 'storm', 'forest', 'ocean', 'ice', 'pearl', 'carbon', 'shadow', 'obsidian', 'hazel', 'indigo', 'lavender', 'copper', 'cherry', 'wine', 'burgundy', 'teal', 'azure', 'cream', 'rose', 'rose gold', 'midnight', 'starlight', 'coral', 'yellow', 'amber', 'olive', 'bronze', 'stone', 'sand', 'aqua', 'deep', 'light', 'dark', 'arctic', 'sunset', 'sky', 'storm', 'forest', 'ocean', 'ice', 'pearl', 'carbon', 'shadow', 'obsidian', 'hazel', 'indigo', 'lavender', 'copper', 'cherry', 'wine', 'burgundy', 'teal', 'azure'
+    ];
+    const colorRegex = new RegExp(`(?:\\b|\\s)(${colorKeywords.join('|')})(?:\\b|\\s)`, 'i');
+    const storageRegex = /(\d{2,4}) ?(gb|g\s?b|tb|t\s?b)/i;
+
+    // Başlık/metada renk ve depolama ara
+    const colorMatch = rawTitle.match(colorRegex);
+    if (colorMatch) color = colorMatch[1];
+    const storageMatch = rawTitle.match(storageRegex);
+    if (storageMatch) storage = storageMatch[0].replace(/\s+/g, '').toUpperCase();
+
+    // Alternatif olarak sayfa içeriğinde de ara (ör. ürün özellikleri tablosu)
+    if (!color) {
+      const colorLabel = $('[class*=color], [data-test-id*=color], th:contains("Renk"), td:contains("Renk")').next().text().trim();
+      if (colorLabel) color = colorLabel;
+    }
+    if (!storage) {
+      const storageLabel = $('[class*=storage], [data-test-id*=storage], th:contains("Depolama"), td:contains("Depolama")').next().text().trim();
+      if (storageLabel) storage = storageLabel;
+    }
+
+    const title = rawTitle;
 
     const image =
       jsonLd.image ||
@@ -212,15 +350,11 @@ export async function scrapeProduct(url: string): Promise<ProductData | null> {
       undefined;
 
     const storeSpecificPrice =
-      store === 'Amazon'
+      store === 'amazon'
         ? extractAmazonPrice(html, $)
-        : store === 'Hepsiburada'
+        : store === 'hepsiburada'
           ? extractHepsiburadaPrice(html, $)
-          : store === 'Trendyol'
-            ? extractTrendyolPrice(html, $)
-            : store === 'Pazarama'
-              ? extractPazaramaPrice(html, $)
-              : null;
+          : null;
 
     const candidatePrices = [
       storeSpecificPrice,
@@ -238,19 +372,23 @@ export async function scrapeProduct(url: string): Promise<ProductData | null> {
     ];
 
     const price = candidatePrices.find((value) => typeof value === 'number' && value > 0) || null;
-    if (!price) return null;
+    const browserExtracted = !price ? await extractProductFromBrowser(url) : null;
+    const resolvedPrice = price ?? browserExtracted?.price ?? null;
+    if (!resolvedPrice) return null;
 
     const outOfStockText = $('body').text().toLowerCase();
     const outOfStockKeywords = ['stokta yok', 'tukendi', 'out of stock', 'currently unavailable', 'mevcut degil'];
     const outOfStockByText = outOfStockKeywords.some((keyword) => outOfStockText.includes(keyword));
 
     return {
-      title,
-      price,
+      title: browserExtracted?.title || title,
+      price: resolvedPrice,
       store,
-      image,
+      image: browserExtracted?.image || image,
       category,
       inStock: jsonLd.inStock ?? !outOfStockByText,
+      color,
+      storage,
     };
   } catch (error) {
     console.error(`Scrape failed: ${url}`, error);
@@ -288,182 +426,42 @@ export async function findProductCandidatesByQuery(
     const searchUrl = buildSearchUrl(query, store);
     const browser = await getBrowser();
     const page = await browser.newPage();
-
     try {
       await page.setUserAgent(DEFAULT_HEADERS['User-Agent']);
-      
-      // Set additional headers for better results
-      await page.setExtraHTTPHeaders({
-        ...DEFAULT_HEADERS,
-        'Accept-Encoding': 'gzip, deflate, br',
-        Connection: 'keep-alive',
-      });
-
-      await page.goto(searchUrl, { 
-        waitUntil: 'networkidle2', 
-        timeout: 20000 
-      });
-
-      // Close any popups or accept cookies for Amazon
-      if (store === 'amazon') {
-        try {
-          await page.evaluate(() => {
-            const acceptButton = document.querySelector('[data-action-type="DISMISS"]');
-            if (acceptButton) (acceptButton as any).click();
-          });
-          await page.waitForTimeout(500);
-        } catch {
-          // Ignore if no popup found
-        }
-      }
-
-      // Scroll to ensure content is loaded
-      await page.evaluate(() => {
-        for (let i = 0; i < 3; i++) {
-          window.scrollBy(0, window.innerHeight * 0.8);
-        }
-      });
-      await page.waitForTimeout(1500);
-
-      // Get the full HTML
-      const html = await page.content();
-      const $ = cheerio.load(html);
-
-      const candidates: SearchCandidate[] = [];
-      const seen = new Set<string>();
-
-      if (store === 'amazon') {
-        // Look for all product containers and extract links
-        $('div[data-component-type="s-search-result"]').each((index) => {
-          if (candidates.length >= 5) return;
-          const link = $(this).find('h2 a').first();
-          const href = link.attr('href');
-          const title = link.attr('title') || link.text().trim();
-
-          if (href && title && !seen.has(href)) {
-            try {
-              const fullUrl = new URL(href, searchUrl).toString();
-              seen.add(fullUrl);
-              candidates.push({
-                url: fullUrl,
-                title: title.substring(0, 100),
-              });
-            } catch {
-              // Invalid URL
+      await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 8000 });
+      const selectorMap: Record<SupportedStore, string[]> = {
+        amazon: ['h2 a[href*="/dp/"]', 'a[href*="/dp/"]'],
+        hepsiburada: ['a[href*="-p-"]', 'a[href*="-pm-"]'],
+        trendyol: ['a[href*="-p-"]', '.productCard a'],
+        pazarama: ['a[href*="/urun/"]', '.productCard a'],
+      };
+      const selectors = selectorMap[store];
+      const results = await page.evaluate((selectorsToTry) => {
+        const candidates = [];
+        const seen = new Set();
+        for (const selector of selectorsToTry) {
+          if (candidates.length >= 5) break;
+          const links = document.querySelectorAll(selector);
+          for (let i = 0; i < Math.min(links.length, 5); i++) {
+            if (candidates.length >= 5) break;
+            const link = links[i];
+            if (!(link instanceof HTMLAnchorElement)) continue;
+            const href = link.href;
+            if (!href || seen.has(href)) continue;
+            let title = link.getAttribute('title') || link.getAttribute('aria-label') || link.textContent;
+            if (!title) {
+              const img = link.querySelector('img');
+              title = (img && img.getAttribute('alt')) ?? '';
             }
+            const cleanTitle = title ? title.trim().replace(/\s+/g, ' ').substring(0, 100) : '';
+            if (!cleanTitle) continue;
+            seen.add(href);
+            candidates.push({ url: href, title: cleanTitle });
           }
-        });
-
-        // Backup: look for any links with /dp/ in them
-        if (candidates.length < 3) {
-          $('a[href*="/dp/"]').each((index) => {
-            if (candidates.length >= 5) return;
-            const href = $(this).attr('href');
-            const title = $(this).attr('title') || $(this).text().trim();
-
-            if (href && title && title.length > 3 && !seen.has(href)) {
-              try {
-                const fullUrl = new URL(href, searchUrl).toString();
-                if (!seen.has(fullUrl)) {
-                  seen.add(fullUrl);
-                  candidates.push({
-                    url: fullUrl,
-                    title: title.substring(0, 100),
-                  });
-                }
-              } catch {
-                // Invalid URL
-              }
-            }
-          });
         }
-      } else if (store === 'pazarama') {
-        // Look for product links
-        $('a[href*="/urun/"]').each((index) => {
-          if (candidates.length >= 5) return;
-          const href = $(this).attr('href');
-          const title = $(this).attr('title') || $(this).find('img').attr('alt') || $(this).text().trim();
-
-          if (href && title && !seen.has(href)) {
-            try {
-              const fullUrl = new URL(href, searchUrl).toString();
-              seen.add(fullUrl);
-              candidates.push({
-                url: fullUrl,
-                title: title.substring(0, 100),
-              });
-            } catch {
-              // Invalid URL
-            }
-          }
-        });
-
-        // Backup: look for any product cards
-        if (candidates.length < 3) {
-          $('.productCard, [class*="product-card"]').each((index) => {
-            if (candidates.length >= 5) return;
-            const link = $(this).find('a').first();
-            const href = link.attr('href');
-            const title = link.attr('title') || link.text().trim() || link.find('img').attr('alt');
-
-            if (href && title && !seen.has(href)) {
-              try {
-                const fullUrl = new URL(href, searchUrl).toString();
-                if (!seen.has(fullUrl)) {
-                  seen.add(fullUrl);
-                  candidates.push({
-                    url: fullUrl,
-                    title: title.substring(0, 100),
-                  });
-                }
-              } catch {
-                // Invalid URL
-              }
-            }
-          });
-        }
-      } else if (store === 'hepsiburada') {
-        $('a[href*="/p/"]').each((index) => {
-          if (candidates.length >= 5) return;
-          const href = $(this).attr('href');
-          const title = $(this).attr('title') || $(this).text().trim();
-
-          if (href && title && !seen.has(href)) {
-            try {
-              const fullUrl = new URL(href, searchUrl).toString();
-              seen.add(fullUrl);
-              candidates.push({
-                url: fullUrl,
-                title: title.substring(0, 100),
-              });
-            } catch {
-              // Invalid URL
-            }
-          }
-        });
-      } else if (store === 'trendyol') {
-        $('a[href*="-p-"]').each((index) => {
-          if (candidates.length >= 5) return;
-          const href = $(this).attr('href');
-          const title = $(this).attr('title') || $(this).text().trim();
-
-          if (href && title && !seen.has(href)) {
-            try {
-              const fullUrl = new URL(href, searchUrl).toString();
-              seen.add(fullUrl);
-              candidates.push({
-                url: fullUrl,
-                title: title.substring(0, 100),
-              });
-            } catch {
-              // Invalid URL
-            }
-          }
-        });
-      }
-
-      console.log(`Found ${candidates.length} products for ${store}:`, query);
-      return candidates;
+        return candidates;
+      }, selectors);
+      return results;
     } finally {
       await page.close();
     }

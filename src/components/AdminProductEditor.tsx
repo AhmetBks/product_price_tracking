@@ -2,7 +2,6 @@
 
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ChevronDownIcon } from '@heroicons/react/24/outline';
 
 type OfferEditor = {
   id: string;

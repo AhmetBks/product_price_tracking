@@ -43,7 +43,10 @@ model User {
   id            String         @id @default(cuid())
   email         String         @unique
   name          String?
+  password      String?
+  role          String         @default("user")
   subscriptions Subscription[]
+  createdAt     DateTime       @default(now())
 }
 
 model Subscription {
